@@ -32,9 +32,17 @@ const SectionHeader = ({ title, titleStyle }) => (
 const LoadingFooter = ({ isLoading, renderPlaceholder }) => (
 	<View style={styles.sectionFooter}>
 		{renderPlaceholder?.()}
-		{isLoading && (
-			<LoadingIndicator style={styles.loadingIndicator} size="sm" />
-		)}
+		{isLoading && <LoadingIndicator size="sm" />}
+	</View>
+);
+
+/**
+ * List loading component. Renders loading spinner at the center of the screen.
+ * @returns {React.ReactNode}
+ */
+const ListLoading = () => (
+	<View style={styles.listLoading}>
+		<LoadingIndicator />
 	</View>
 );
 
@@ -104,6 +112,8 @@ export const FilteredListScreenTemplate = ({
 }) => {
 	const walletController = useWalletController();
 	const { chainName } = walletController;
+	const hasItems = sections.length > 0;
+	const isAnyLoading = isLoading || isRefreshing || isPageLoading;
 
 	const listHeader = (
 		<>
@@ -119,11 +129,11 @@ export const FilteredListScreenTemplate = ({
 	);
 
 	const renderListEmpty = useCallback(() => {
-		if (isLoading || isRefreshing || isPageLoading)
-			return null;
+		if (isAnyLoading)
+			return <ListLoading />;
 
 		return <EmptyListMessage />;
-	}, [isLoading || isRefreshing || isPageLoading]);
+	}, [isAnyLoading]);
 
 	const renderSectionHeader = useCallback(({ section }) => (
 		<AnimatedListItem style={styles.sectionHeader}>
@@ -164,7 +174,7 @@ export const FilteredListScreenTemplate = ({
 					refreshControl={
 						<RefreshControl
 							tintColor={Colors.Components.loadingIndicator.surface}
-							refreshing={isRefreshing}
+							refreshing={isRefreshing && hasItems}
 							onRefresh={onRefresh}
 						/>
 					}
@@ -204,9 +214,7 @@ const styles = StyleSheet.create({
 		paddingHorizontal: LIST_PADDING,
 		gap: LIST_GAP
 	},
-	loadingIndicator: {
-		position: 'absolute',
-		height: '100%',
-		width: '100%'
+	listLoading: {
+		flex: 1
 	}
 });
