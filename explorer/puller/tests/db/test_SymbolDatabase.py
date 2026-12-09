@@ -2,8 +2,11 @@
 import asyncio
 import copy
 import datetime
+import threading
+import time
 from collections import namedtuple
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from decimal import Decimal
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -13,7 +16,8 @@ import pytest
 from common.tests.AccountRefreshTestUtils import seed_account_refresh_state, wait_for_backend_exit
 from common.tests.PostgresTestUtils import drop_symbol_block_tables_if_present
 from psycopg2 import Error as PsycopgError
-from psycopg2.extras import Json
+from psycopg2 import errorcodes, errors
+from psycopg2.extras import Json, RealDictCursor
 from symbolchain.sc import ReceiptType, TransactionType
 from symbolchain.symbol.Network import Network
 
@@ -71,6 +75,42 @@ LOCK_RECIPIENT = bytes.fromhex(ADDRESS3)
 RESTRICTION_HASH = bytes.fromhex('F1' * 32)
 RESTRICTION_HASH_2 = bytes.fromhex('F2' * 32)
 RESTRICTION_MOSAIC_ID = '72C0212E67A08BCE'
+TRANSACTION_TOP_LEVEL_TYPE_INDEX = (
+	'idx_symbol_transactions_top_level_type_height',
+	'CREATE INDEX idx_symbol_transactions_top_level_type_height ON public.symbol_transactions USING btree '
+	'(type, height DESC, id DESC) WHERE (is_embedded = false)'
+)
+ACCOUNT_REFRESH_HEIGHT_INDEX = (
+	'idx_symbol_account_refresh_accounts_address_height_desc',
+	'CREATE INDEX idx_symbol_account_refresh_accounts_address_height_desc ON public.symbol_account_refresh_accounts '
+	'USING btree (refresh_run_id, address_height DESC NULLS LAST, address)'
+)
+BLOCK_BENEFICIARY_INDEX = (
+	'idx_symbol_blocks_beneficiary_timestamp_cover',
+	'CREATE INDEX idx_symbol_blocks_beneficiary_timestamp_cover ON public.symbol_blocks USING btree '
+	'(beneficiary_address, "timestamp") INCLUDE (height)'
+)
+TRANSACTION_TOP_LEVEL_SIGNER_ADDRESS_INDEX = (
+	'idx_symbol_transactions_top_level_signer_address_height',
+	'CREATE INDEX idx_symbol_transactions_top_level_signer_address_height ON public.symbol_transactions USING btree '
+	'(signer_address, height DESC, id DESC) WHERE (is_embedded = false)'
+)
+TRANSACTION_ADDRESS_LIST_ORDER_INDEX = (
+	'idx_symbol_transaction_addresses_address_list_order',
+	'CREATE INDEX idx_symbol_transaction_addresses_address_list_order ON public.symbol_transaction_addresses USING btree '
+	'(address, height DESC, transaction_id DESC) INCLUDE (role)'
+)
+TRANSACTION_MOSAIC_LIST_ORDER_INDEX = (
+	'idx_symbol_transaction_mosaics_mosaic_role_list_order',
+	'CREATE INDEX idx_symbol_transaction_mosaics_mosaic_role_list_order ON public.symbol_transaction_mosaics USING btree '
+	'(mosaic_id, role, height DESC, transaction_id DESC) INCLUDE ("position")'
+)
+BLOCK_STORAGE_PARAMETERS = ['autovacuum_vacuum_insert_threshold=20000', 'autovacuum_vacuum_insert_scale_factor=0']
+BLOCK_TRANSACTION_STATISTICS_INDEX = (
+	'idx_symbol_blocks_tx_statistics_cover',
+	'CREATE INDEX idx_symbol_blocks_tx_statistics_cover ON public.symbol_blocks USING btree (height) '
+	'INCLUDE ("timestamp", transactions_count, total_transactions_count)'
+)
 
 
 def _expected_account_refresh_state(**overrides):
@@ -111,6 +151,27 @@ class FailingCommitConnection:
 class FailingCommitObserver:
 	def __call__(self, elapsed_seconds, succeeded):  # pylint: disable=unused-argument
 		raise RuntimeError('observer failed')
+
+
+class PausingCommitConnection:
+	"""Pauses a real PostgreSQL connection just before commit."""
+
+	def __init__(self, connection, commit_started, release_commit):
+		self._connection = connection
+		self._commit_started = commit_started
+		self._release_commit = release_commit
+
+	def commit(self):
+		"""Waits for the test to release the commit gate."""
+
+		self._commit_started.set()
+		if not self._release_commit.wait(15):
+			raise AssertionError('node snapshot test did not release the commit gate')
+
+		self._connection.commit()
+
+	def __getattr__(self, name):
+		return getattr(self._connection, name)
 
 
 def _create_mosaic_restriction_row(
@@ -165,6 +226,35 @@ def _create_secret_lock_row(  # pylint: disable=too-many-arguments,too-many-posi
 		'raw_payload': {'lock': {'compositeHash': composite_hash.hex()}},
 		'updated_at_height': observed_height
 	}
+
+
+def _create_node_row(list_order, **overrides):
+	return {
+		'list_order': list_order,
+		'main_public_key': b'\xAA' * 32,
+		'node_public_key': b'\xBB' * 32,
+		'endpoint': 'https://node.example:3001',
+		'name': 'test-node',
+		'version': '1.0.3.11',
+		'height': 4_294_967_299,
+		'finalized_height': 4_294_967_295,
+		'balance': Decimal('804048.972079'),
+		'roles': 3,
+		'is_healthy': True,
+		'is_ssl_enabled': False,
+		'rest_version': '2.5.2',
+		'synced_at': datetime.datetime(2026, 12, 7, 9, 30, 12, 345678),
+		**overrides
+	}
+
+
+def _fetch_node_rows(database):
+	with database.connection.cursor(cursor_factory=RealDictCursor) as cursor:
+		cursor.execute('SELECT * FROM symbol_nodes ORDER BY list_order')
+		return [
+			{key: bytes(value) if isinstance(value, memoryview) else value for key, value in row.items()}
+			for row in cursor.fetchall()
+		]
 
 
 def _create_block(height, block_hash=None, **overrides):
@@ -2233,6 +2323,7 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 			'symbol_mosaics',
 			'symbol_multisig',
 			'symbol_namespaces',
+			'symbol_nodes',
 			'symbol_receipts',
 			'symbol_secret_locks',
 			'symbol_sync_state',
@@ -2408,6 +2499,7 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 			'idx_symbol_account_list_ranks_address',
 			'idx_symbol_account_mosaics_address',
 			'idx_symbol_account_mosaics_mosaic',
+			'idx_symbol_account_refresh_accounts_address_height_desc',
 			'idx_symbol_account_refresh_accounts_address_text',
 			'idx_symbol_account_refresh_accounts_importance_desc',
 			'idx_symbol_account_refresh_accounts_search_order',
@@ -2422,6 +2514,52 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 			'idx_symbol_accounts_importance_desc'
 		], [row[0] for row in cursor.fetchall()])
 		self._assert_rank_primary_key_valid(cursor)
+
+	def test_create_tables_creates_account_refresh_height_index_with_expected_definition(self):
+		# Arrange:
+		database = self._create_uninitialized_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([ACCOUNT_REFRESH_HEIGHT_INDEX], self._fetch_account_refresh_height_index(database))
+
+	def test_create_tables_adds_missing_account_refresh_height_index(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+		cursor.execute('DROP INDEX public.idx_symbol_account_refresh_accounts_address_height_desc')
+		database.connection.commit()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([ACCOUNT_REFRESH_HEIGHT_INDEX], self._fetch_account_refresh_height_index(database))
+
+	def test_create_tables_preserves_account_refresh_height_index_when_run_again(self):
+		# Arrange:
+		database = self._create_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([ACCOUNT_REFRESH_HEIGHT_INDEX], self._fetch_account_refresh_height_index(database))
+
+	@staticmethod
+	def _fetch_account_refresh_height_index(database):
+		cursor = database.connection.cursor()
+		cursor.execute(
+			'''
+			SELECT indexname, indexdef
+			FROM pg_indexes
+			WHERE schemaname = 'public' AND indexname = %s
+			''',
+			(ACCOUNT_REFRESH_HEIGHT_INDEX[0],))
+
+		return cursor.fetchall()
 
 	def test_create_tables_preserves_legacy_index_and_published_data(self):
 		# Arrange:
@@ -3386,6 +3524,20 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 			('symbol_sync_state_status', 'unhealthy')
 		], enum_values)
 
+	@staticmethod
+	def _fetch_block_transaction_statistics_index(database):
+		cursor = database.connection.cursor()
+		cursor.execute(
+			'''
+			SELECT indexname, indexdef
+			FROM pg_indexes
+			WHERE schemaname = 'public'
+				AND indexname = 'idx_symbol_blocks_tx_statistics_cover'
+			'''
+		)
+
+		return cursor.fetchall()
+
 	def test_create_tables_creates_symbol_block_indexes(self):
 		# Arrange:
 		database = self._create_uninitialized_database()
@@ -3405,9 +3557,134 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 		)
 		indexes = [result[0] for result in cursor.fetchall()]
 
+		self.assertIn('idx_symbol_blocks_beneficiary_timestamp_cover', indexes)
 		self.assertIn('idx_symbol_blocks_height_desc', indexes)
 		self.assertIn('idx_symbol_blocks_signer_address', indexes)
 		self.assertIn('idx_symbol_blocks_timestamp', indexes)
+		self.assertIn('idx_symbol_blocks_tx_statistics_cover', indexes)
+
+	@staticmethod
+	def _fetch_block_beneficiary_index(database):
+		cursor = database.connection.cursor()
+		cursor.execute(
+			"SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = %s",
+			(BLOCK_BENEFICIARY_INDEX[0],))
+
+		return cursor.fetchall()
+
+	def test_create_tables_creates_block_beneficiary_index_with_expected_definition(self):
+		# Arrange:
+		database = self._create_uninitialized_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([BLOCK_BENEFICIARY_INDEX], self._fetch_block_beneficiary_index(database))
+
+	def test_create_tables_adds_missing_block_beneficiary_index(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+		cursor.execute('DROP INDEX idx_symbol_blocks_beneficiary_timestamp_cover')
+		database.connection.commit()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([BLOCK_BENEFICIARY_INDEX], self._fetch_block_beneficiary_index(database))
+
+	def test_create_tables_preserves_block_beneficiary_index_when_run_again(self):
+		# Arrange:
+		database = self._create_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([BLOCK_BENEFICIARY_INDEX], self._fetch_block_beneficiary_index(database))
+
+	def test_create_tables_creates_block_transaction_statistics_index_with_expected_definition(self):
+		# Arrange:
+		database = self._create_uninitialized_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([BLOCK_TRANSACTION_STATISTICS_INDEX], self._fetch_block_transaction_statistics_index(database))
+
+	def test_create_tables_adds_missing_block_transaction_statistics_index(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+		cursor.execute('DROP INDEX idx_symbol_blocks_tx_statistics_cover')
+		database.connection.commit()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([BLOCK_TRANSACTION_STATISTICS_INDEX], self._fetch_block_transaction_statistics_index(database))
+
+	def test_create_tables_preserves_block_transaction_statistics_index_when_run_again(self):
+		# Arrange:
+		database = self._create_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([BLOCK_TRANSACTION_STATISTICS_INDEX], self._fetch_block_transaction_statistics_index(database))
+
+	def test_create_tables_declares_block_autovacuum_insert_settings(self):
+		# Arrange:
+		database = self._create_uninitialized_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([('symbol_blocks', BLOCK_STORAGE_PARAMETERS)], self._fetch_table_storage_parameters(database))
+
+	def test_create_tables_preserves_existing_block_storage_parameters(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+		cursor.execute('ALTER TABLE symbol_blocks RESET (autovacuum_vacuum_insert_threshold, autovacuum_vacuum_insert_scale_factor)')
+		database.connection.commit()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([], self._fetch_table_storage_parameters(database))
+
+	def test_create_tables_keeps_block_autovacuum_insert_settings_when_run_again(self):
+		# Arrange:
+		database = self._create_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([('symbol_blocks', BLOCK_STORAGE_PARAMETERS)], self._fetch_table_storage_parameters(database))
+
+	@staticmethod
+	def _fetch_table_storage_parameters(database):
+		cursor = database.connection.cursor()
+		cursor.execute(
+			'''
+			SELECT table_class.relname, table_class.reloptions
+			FROM pg_class AS table_class
+			JOIN pg_namespace AS table_namespace ON table_namespace.oid = table_class.relnamespace
+			WHERE table_namespace.nspname = 'public' AND table_class.relkind = 'r'
+				AND table_class.reloptions IS NOT NULL
+			ORDER BY table_class.relname
+			''')
+
+		return cursor.fetchall()
 
 	def test_create_tables_creates_symbol_receipt_indexes(self):
 		# Arrange:
@@ -3737,11 +4014,11 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 		indexes = [result[0] for result in cursor.fetchall()]
 
 		self.assertEqual([
-			'idx_symbol_transaction_addresses_address_height',
+			'idx_symbol_transaction_addresses_address_list_order',
 			'idx_symbol_transaction_addresses_height',
 			'idx_symbol_transaction_mosaics_height',
 			'idx_symbol_transaction_mosaics_mosaic_height',
-			'idx_symbol_transaction_mosaics_mosaic_role_height',
+			'idx_symbol_transaction_mosaics_mosaic_role_list_order',
 			'idx_symbol_transactions_height_all',
 			'idx_symbol_transactions_height_desc',
 			'idx_symbol_transactions_list_sequence_desc',
@@ -3749,8 +4026,124 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 			'idx_symbol_transactions_signer_address',
 			'idx_symbol_transactions_signer_height',
 			'idx_symbol_transactions_timestamp',
+			'idx_symbol_transactions_top_level_signer_address_height',
+			'idx_symbol_transactions_top_level_type_height',
 			'idx_symbol_transactions_type_height'
 		], indexes)
+
+	@staticmethod
+	def _fetch_transaction_top_level_type_index(cursor):
+		cursor.execute(
+			'''
+			SELECT indexname, indexdef
+			FROM pg_indexes
+			WHERE schemaname = 'public'
+				AND indexname = 'idx_symbol_transactions_top_level_type_height'
+			''')
+		return cursor.fetchall()
+
+	def test_create_tables_adds_missing_transaction_top_level_type_index(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+		cursor.execute('DROP INDEX idx_symbol_transactions_top_level_type_height')
+		database.connection.commit()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([TRANSACTION_TOP_LEVEL_TYPE_INDEX], self._fetch_transaction_top_level_type_index(cursor))
+
+	def test_create_tables_preserves_transaction_top_level_type_index_when_run_again(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([TRANSACTION_TOP_LEVEL_TYPE_INDEX], self._fetch_transaction_top_level_type_index(cursor))
+
+	@staticmethod
+	def _fetch_transaction_top_level_signer_address_index(cursor):
+		cursor.execute(
+			'''
+			SELECT indexname, indexdef
+			FROM pg_indexes
+			WHERE schemaname = 'public'
+				AND indexname = 'idx_symbol_transactions_top_level_signer_address_height'
+			''')
+		return cursor.fetchall()
+
+	def test_create_tables_adds_missing_transaction_top_level_signer_address_index(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+		cursor.execute('DROP INDEX idx_symbol_transactions_top_level_signer_address_height')
+		database.connection.commit()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([TRANSACTION_TOP_LEVEL_SIGNER_ADDRESS_INDEX], self._fetch_transaction_top_level_signer_address_index(cursor))
+
+	def test_create_tables_preserves_transaction_top_level_signer_address_index_when_run_again(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual([TRANSACTION_TOP_LEVEL_SIGNER_ADDRESS_INDEX], self._fetch_transaction_top_level_signer_address_index(cursor))
+
+	@staticmethod
+	def _fetch_transaction_relation_list_order_indexes(cursor):
+		cursor.execute(
+			'''
+			SELECT indexname, indexdef
+			FROM pg_indexes
+			WHERE schemaname = 'public'
+				AND indexname IN (
+					'idx_symbol_transaction_addresses_address_list_order',
+					'idx_symbol_transaction_mosaics_mosaic_role_list_order'
+				)
+			ORDER BY indexname
+			''')
+		return cursor.fetchall()
+
+	def test_create_tables_adds_missing_transaction_relation_list_order_indexes(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+		cursor.execute('DROP INDEX idx_symbol_transaction_addresses_address_list_order')
+		cursor.execute('DROP INDEX idx_symbol_transaction_mosaics_mosaic_role_list_order')
+		database.connection.commit()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual(
+			[TRANSACTION_ADDRESS_LIST_ORDER_INDEX, TRANSACTION_MOSAIC_LIST_ORDER_INDEX],
+			self._fetch_transaction_relation_list_order_indexes(cursor))
+
+	def test_create_tables_preserves_transaction_relation_list_order_indexes_when_run_again(self):
+		# Arrange:
+		database = self._create_database()
+		cursor = database.connection.cursor()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		self.assertEqual(
+			[TRANSACTION_ADDRESS_LIST_ORDER_INDEX, TRANSACTION_MOSAIC_LIST_ORDER_INDEX],
+			self._fetch_transaction_relation_list_order_indexes(cursor))
 
 	def test_create_tables_creates_transaction_height_indexes_with_expected_definitions(self):
 		# Arrange:
@@ -3864,7 +4257,12 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 			SELECT indexname, indexdef
 			FROM pg_indexes
 			WHERE schemaname = 'public'
-				AND indexname IN ('idx_symbol_transactions_height_desc', 'idx_symbol_transactions_list_sequence_desc')
+				AND indexname IN (
+					'idx_symbol_transactions_height_desc',
+					'idx_symbol_transactions_list_sequence_desc',
+					'idx_symbol_transactions_top_level_signer_address_height',
+					'idx_symbol_transactions_top_level_type_height'
+				)
 			ORDER BY indexname
 			'''
 		)
@@ -3880,7 +4278,9 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 				'idx_symbol_transactions_list_sequence_desc',
 				'CREATE INDEX idx_symbol_transactions_list_sequence_desc ON public.symbol_transactions USING btree '
 				'(list_sequence DESC) WHERE (is_embedded = false)'
-			)
+			),
+			TRANSACTION_TOP_LEVEL_SIGNER_ADDRESS_INDEX,
+			TRANSACTION_TOP_LEVEL_TYPE_INDEX
 		], indexes)
 
 	def test_create_tables_creates_symbol_transaction_list_sequence(self):
@@ -7161,3 +7561,191 @@ class SymbolDatabaseTest(TestCase):  # pylint: disable=too-many-public-methods
 			'account_entries'), entries._fields)
 		self.assertEqual(((), (), (), (), (), (), ()), entries)
 		self.assertEqual((), entries.mosaic_restriction_entries)
+
+	def test_create_tables_creates_symbol_node_columns_and_nullability(self):
+		# Arrange:
+		database = self._create_uninitialized_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		with database.connection.cursor() as cursor:
+			cursor.execute('''
+				SELECT column_name, data_type, is_nullable
+				FROM information_schema.columns
+				WHERE table_schema = 'public' AND table_name = 'symbol_nodes'
+				ORDER BY ordinal_position
+			''')
+			self.assertEqual([
+				('list_order', 'integer', 'NO'),
+				('main_public_key', 'bytea', 'NO'),
+				('node_public_key', 'bytea', 'YES'),
+				('endpoint', 'character varying', 'NO'),
+				('name', 'character varying', 'NO'),
+				('version', 'character varying', 'NO'),
+				('height', 'bigint', 'NO'),
+				('finalized_height', 'bigint', 'NO'),
+				('balance', 'numeric', 'NO'),
+				('roles', 'smallint', 'NO'),
+				('is_healthy', 'boolean', 'YES'),
+				('is_ssl_enabled', 'boolean', 'YES'),
+				('rest_version', 'character varying', 'YES'),
+				('synced_at', 'timestamp without time zone', 'NO')
+			], cursor.fetchall())
+
+	def test_create_tables_creates_only_symbol_nodes_primary_key_index(self):
+		# Arrange:
+		database = self._create_uninitialized_database()
+
+		# Act:
+		database.create_tables()
+
+		# Assert:
+		with database.connection.cursor() as cursor:
+			cursor.execute('''
+				SELECT pg_get_indexdef(indexrelid), indisprimary
+				FROM pg_index
+				WHERE indrelid = 'public.symbol_nodes'::regclass
+			''')
+			self.assertEqual([
+				('CREATE UNIQUE INDEX symbol_nodes_pkey ON public.symbol_nodes USING btree (list_order)', True)
+			], cursor.fetchall())
+
+	def test_replace_nodes_round_trips_all_columns_when_table_is_empty(self):
+		# Arrange: both rows use the same main public key.
+		database = self._create_database()
+		node_rows = [
+			_create_node_row(0),
+			_create_node_row(
+				1, name='api-node', endpoint='', roles=2, balance=Decimal('0'),
+				node_public_key=None, is_healthy=None, is_ssl_enabled=None, rest_version=None)
+		]
+		expected_rows = copy.deepcopy(node_rows)
+
+		# Act:
+		database.replace_nodes(node_rows)
+
+		# Assert:
+		self.assertEqual(expected_rows, _fetch_node_rows(database))
+
+	@staticmethod
+	def _wait_for_node_writer_lock(reader, waiter_pid):
+		deadline = time.monotonic() + 5
+		with reader.connection.cursor() as cursor:
+			while time.monotonic() < deadline:
+				cursor.execute('''
+					SELECT pg_blocking_pids(pid)
+					FROM pg_locks
+					WHERE pid = %s AND relation = 'symbol_nodes'::regclass
+						AND mode = 'ExclusiveLock' AND NOT granted
+				''', (waiter_pid,))
+				result = cursor.fetchone()
+				if result:
+					return result[0]
+
+				threading.Event().wait(0.01)
+
+		raise AssertionError('node snapshot writer never waited for the table lock')
+
+	def _assert_replace_nodes_serializes_writers(self, commit_error=None):
+		# Arrange:
+		reader = self._create_database()
+		first_writer = self.exit_stack.enter_context(SymbolDatabase(self.db_config))
+		second_writer = self.exit_stack.enter_context(SymbolDatabase(self.db_config))
+		reader.replace_nodes([_create_node_row(0, name='previous')])
+		final_rows = [_create_node_row(0, name='second replacement')]
+		for database in (reader, first_writer, second_writer):
+			with database.connection.cursor() as cursor:
+				cursor.execute("SET statement_timeout = '15s'")
+
+			database.connection.commit()
+
+		first_pid = first_writer.connection.get_backend_pid()
+		second_pid = second_writer.connection.get_backend_pid()
+		commit_started = threading.Event()
+		release_commit = threading.Event()
+		if commit_error is not None:
+			first_writer.connection = FailingCommitConnection(first_writer.connection)
+
+		first_writer.connection = PausingCommitConnection(first_writer.connection, commit_started, release_commit)
+
+		# Act: pause the first writer just before commit, then start another writer.
+		with ThreadPoolExecutor(max_workers=2) as workers:
+			first_write = workers.submit(first_writer.replace_nodes, [_create_node_row(0, name='first replacement')])
+			try:
+				self.assertTrue(commit_started.wait(5), 'first node snapshot writer did not reach commit')
+				second_write = workers.submit(second_writer.replace_nodes, copy.deepcopy(final_rows))
+
+				# Assert: PostgreSQL reports the second writer blocked while the reader still sees the previous snapshot.
+				self.assertEqual([first_pid], self._wait_for_node_writer_lock(reader, second_pid))
+				self.assertEqual([_create_node_row(0, name='previous')], _fetch_node_rows(reader))
+			finally:
+				release_commit.set()
+
+			with commit_error or nullcontext():
+				first_write.result(timeout=5)
+
+			second_write.result(timeout=5)
+
+		self.assertEqual(final_rows, _fetch_node_rows(reader))
+
+	def test_replace_nodes_releases_waiting_writer_after_commit(self):
+		self._assert_replace_nodes_serializes_writers()
+
+	def test_replace_nodes_releases_waiting_writer_after_rollback(self):
+		self._assert_replace_nodes_serializes_writers(self.assertRaisesRegex(RuntimeError, '^commit failed$'))
+
+	def test_replace_nodes_removes_previous_rows_when_replacing_with_fewer_rows(self):
+		# Arrange:
+		database = self._create_database()
+		database.replace_nodes([_create_node_row(0), _create_node_row(1), _create_node_row(2)])
+		replacement_rows = [_create_node_row(0, name='new peer'), _create_node_row(1, name='new API')]
+		expected_rows = copy.deepcopy(replacement_rows)
+
+		# Act:
+		database.replace_nodes(replacement_rows)
+
+		# Assert:
+		self.assertEqual(expected_rows, _fetch_node_rows(database))
+
+	def test_replace_nodes_removes_previous_rows_when_replacement_is_empty(self):
+		# Arrange:
+		database = self._create_database()
+		database.replace_nodes([_create_node_row(0)])
+
+		# Act:
+		database.replace_nodes([])
+
+		# Assert:
+		self.assertEqual([], _fetch_node_rows(database))
+
+	def test_replace_nodes_preserves_previous_snapshot_when_later_bulk_insert_fails(self):
+		# Arrange: the duplicate list order follows the first 100-row bulk insert page.
+		database = self._create_database()
+		previous_rows = [_create_node_row(0), _create_node_row(1)]
+		expected_rows = copy.deepcopy(previous_rows)
+		database.replace_nodes(previous_rows)
+		replacement_rows = [_create_node_row(list_order, name='replacement') for list_order in range(100)]
+		replacement_rows.append(_create_node_row(0, name='duplicate order'))
+
+		# Act / Assert:
+		with self.assertRaises(errors.lookup(errorcodes.UNIQUE_VIOLATION)):
+			database.replace_nodes(replacement_rows)
+
+		# Assert:
+		self.assertEqual(expected_rows, _fetch_node_rows(database))
+
+	def test_replace_nodes_publishes_snapshot_while_another_connection_holds_workflow_lock(self):
+		# Arrange:
+		database = self._create_database()
+		lock_owner = self.exit_stack.enter_context(SymbolDatabase(self.db_config))
+		node_rows = [_create_node_row(0)]
+		expected_rows = copy.deepcopy(node_rows)
+
+		# Act:
+		with lock_owner.workflow_lock():
+			database.replace_nodes(node_rows)
+
+		# Assert:
+		self.assertEqual(expected_rows, _fetch_node_rows(database))

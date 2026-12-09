@@ -87,7 +87,6 @@ class SymbolNamespacesDatabaseTest(TestCase):
 		self.assertEqual([LEAF_ID, OTHER_ROOT_ID, CHILD_ID, ROOT_ID], [view.namespace_id for view in views])
 		self.assertEqual({
 			'id': LEAF_ID,
-			'name': LEAF_ID,
 			'namespaceName': 'foo.bar.leaf',
 			'namespaceLevels': [
 				{'name': 'foo', 'namespaceId': ROOT_ID, 'parentId': None},
@@ -101,7 +100,6 @@ class SymbolNamespacesDatabaseTest(TestCase):
 			'registeredTimestamp': '2026-01-03 00:00:00',
 			'registrationType': 'child',
 			'expirationHeight': 4,
-			'isUnlimitedDuration': False,
 			'subNamespaceCount': 0
 		}, views[0].to_dict())
 		views_by_id = {view.namespace_id: view for view in views}
