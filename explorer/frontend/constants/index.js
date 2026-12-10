@@ -1,17 +1,8 @@
-export const TRANSACTION_TYPE = {
-	TRANSFER: 'TRANSFER',
-	MOSAIC_CREATION: 'MOSAIC_DEFINITION',
-	MOSAIC_SUPPLY_CHANGE: 'MOSAIC_SUPPLY_CHANGE',
-	NAMESPACE_REGISTRATION: 'NAMESPACE_REGISTRATION',
-	MULTISIG_ACCOUNT_MODIFICATION: 'MULTISIG_ACCOUNT_MODIFICATION',
-	ACCOUNT_KEY_LINK: 'ACCOUNT_KEY_LINK',
-	MULTISIG: 'MULTISIG'
-};
-
-export const MESSAGE_TYPE = {
-	PLAIN: 'plain',
-	ENCRYPTED: 'encrypted',
-	RAW: 'raw'
+export const TRANSACTION_KIND = {
+	TRANSFER: 'transfer',
+	AGGREGATE: 'aggregate',
+	REVOCATION: 'revocation',
+	OTHER: 'other'
 };
 
 export const TRANSACTION_GROUP = {
@@ -61,21 +52,6 @@ export const STORAGE_KEY = {
 	USER_CURRENCY: 'USER_CURRENCY'
 };
 
-export const SUPPLY_CHANGE_ACTION = {
-	INCREASE: 1,
-	DECREASE: 2
-};
-
-export const COSIGNATORY_MODIFICATION_ACTION = {
-	ADDITION: 1,
-	REMOVAL: 2
-};
-
-export const KEY_LINK_ACTION = {
-	LINK: 1,
-	UNLINK: 2
-};
-
 export const TRANSACTION_CHART_TYPE = {
 	BLOCK: 'block',
 	DAILY: 'daily',
@@ -86,9 +62,9 @@ export const BACKEND_HEALTH_ERROR = {
 	SYNCHRONIZATION: 'synchronization'
 };
 
-export const PAGINATION_MODE = {
+export const PAGINATION_MODE = /** @type {const} */ ({
 	PAGE: 'page',
 	CURSOR: 'cursor'
-};
+});
 
 export const DATA_REFRESH_INTERVAL = 60000;
