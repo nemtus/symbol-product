@@ -9,6 +9,7 @@ import {
 } from '../../src/constants';
 import {
 	calculateEffectiveFee,
+	calculateReservedFeeAmount,
 	calculateTransactionFees,
 	calculateTransactionSize,
 	cosignTransaction,
@@ -593,7 +594,7 @@ describe('utils/transaction', () => {
 			};
 
 			// Act:
-			const result = cosignTransaction(transaction, privateKey);
+			const result = cosignTransaction(networkProperties, transaction, privateKey);
 
 			// Assert:
 			expect(result).toStrictEqual(expectedResult);
@@ -766,6 +767,23 @@ describe('utils/transaction', () => {
 
 		calculateEffectiveFeeTests.forEach(({ description, config, expected }) =>
 			runCalculateEffectiveFeeTest(description, config, expected));
+	});
+
+	describe('calculateReservedFeeAmount', () => {
+		it('returns total fee of the transactions', () => {
+			// Arrange:
+			const fees = [
+				createTransactionFee(networkProperties, '0.0304'),
+				createTransactionFee(networkProperties, '0.2')
+			];
+			const expectedFeeAmount = '0.2304';
+
+			// Act:
+			const result = calculateReservedFeeAmount(fees);
+
+			// Assert:
+			expect(result).toBe(expectedFeeAmount);
+		});
 	});
 
 	describe('getUnresolvedIdsFromTransactions', () => {
