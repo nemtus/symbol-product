@@ -1,4 +1,5 @@
-import { FeeSelector, Stack, TextBox } from '@/app/components';
+import { FeeSelector } from '../../../components/FeeSelector';
+import { Stack, TextBox } from '@/app/components';
 import { $t } from '@/app/localization';
 import React from 'react';
 
@@ -40,7 +41,6 @@ export const HarvestingForm = ({
 			)}
 			{isFeeSelectorVisible && (
 				<FeeSelector
-					title={$t('fieldTitle_transactionFee')}
 					feeTiers={feeTiers}
 					value={feeLevel}
 					ticker={ticker}

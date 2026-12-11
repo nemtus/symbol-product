@@ -51,7 +51,7 @@ const resolveTransferAmount = (transactionBody, nativeTokenAmount, currentAccoun
 	if (isIncoming)
 		return `${nativeTokenAmount}`;
 
-	return `${-nativeTokenAmount}`;
+	return `-${nativeTokenAmount}`;
 };
 
 const mapTransferTokens = (transaction, networkCurrency, tokenInfos) => {
@@ -60,8 +60,10 @@ const mapTransferTokens = (transaction, networkCurrency, tokenInfos) => {
 			mosaicId: mapTokenId(mosaic.mosaicId),
 			quantity: Number(mosaic.amount.value)
 		}));
+		// The native currency (XEM) is not included in the mosaics info list. Add it manually here for resolution.
+		const tokenInfosWithNative = { ...tokenInfos, [networkCurrency.id]: networkCurrency };
 
-		return tokenListFromDTO(mosaicsDTO, tokenInfos);
+		return tokenListFromDTO(mosaicsDTO, tokenInfosWithNative, transaction.amount.value);
 	}
 
 	const { id, name, divisibility } = networkCurrency;
@@ -241,6 +243,7 @@ const cosignatureTransactionFromNem = (transaction, config) => {
 
 const multisigTransactionFromNem = (transaction, config) => {
 	const baseTransaction = baseTransactionFromNem(transaction, config);
+	const { divisibility } = config.networkProperties.networkCurrency;
 	const innerTransaction = transaction.innerTransaction
 		? transactionFromNem(transaction.innerTransaction, { ...config, isEmbedded: true })
 		: null;
@@ -252,6 +255,11 @@ const multisigTransactionFromNem = (transaction, config) => {
 
 	return {
 		...baseTransaction,
+		fee: createTransactionFee(
+			config.networkProperties,
+			absoluteToRelativeAmount(Number(transaction.fee.value), divisibility),
+			absoluteToRelativeAmount(Number(transaction.innerTransaction.fee.value), divisibility)
+		),
 		innerTransaction,
 		innerTransactions: innerTransaction ? [innerTransaction] : [],
 		recipientAddress: innerTransaction?.recipientAddress || null,

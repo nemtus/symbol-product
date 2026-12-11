@@ -12,7 +12,7 @@ import {
 } from '../constants';
 import { Hash256, PrivateKey, PublicKey, utils } from 'symbol-sdk';
 import { MessageEncoder, SymbolFacade, models } from 'symbol-sdk/symbol';
-import { SdkError, TransactionBundle, absoluteToRelativeAmount } from 'wallet-common-core';
+import { SdkError, TransactionBundle, absoluteToRelativeAmount, safeOperationWithRelativeAmounts } from 'wallet-common-core';
 
 /** @typedef {import('wallet-common-core/src/types/Transaction').MessageKind} MessageKind */
 /** @typedef {import('../types/Account').PublicAccount} PublicAccount */
@@ -21,6 +21,7 @@ import { SdkError, TransactionBundle, absoluteToRelativeAmount } from 'wallet-co
 /** @typedef {import('../types/Network').NetworkProperties} NetworkProperties */
 /** @typedef {import('../types/Network').TransactionFees} TransactionFees */
 /** @typedef {import('../types/Transaction').Transaction} Transaction */
+/** @typedef {import('../types/Transaction').TransactionFee} TransactionFee */
 /** @typedef {import('../types/Transaction').SignedTransaction} SignedTransaction */
 /** @typedef {import('../types/Transaction').CosignedTransaction} CosignedTransaction */
 
@@ -407,11 +408,12 @@ export const signTransaction = (networkIdentifier, transaction, privateKey, cosi
 
 /**
  * Cosigns a partial transaction with a private key.
+ * @param {NetworkProperties} networkProperties - Network properties.
  * @param {Transaction|SignedTransaction|CosignedTransaction} transaction - The transaction object.
  * @param {string} privateKey - The cosigner account private key.
  * @returns {CosignedTransaction} The cosigned transaction.
  */
-export const cosignTransaction = (transaction, privateKey) => {
+export const cosignTransaction = (networkProperties, transaction, privateKey) => {
 	const keyPair = new SymbolFacade.KeyPair(new PrivateKey(privateKey));
 	const hash256 = new Hash256(transaction.hash);
 	const signature = SymbolFacade.cosignTransactionHash(keyPair, hash256, true);
@@ -532,6 +534,18 @@ export const createTransactionFeeTiers = (networkProperties, size) => {
 		)
 	};
 };
+
+/**
+ * Calculates the expected total fee amount needed to complete the transaction operation.
+ * @param {TransactionFee[]} fees - The fee of each transaction to send.
+ * @returns {string} The relative fee amount.
+ */
+export const calculateReservedFeeAmount = fees =>
+	safeOperationWithRelativeAmounts(
+		fees[0].token.divisibility,
+		fees.map(fee => fee.token.amount),
+		(...amounts) => amounts.reduce((sum, amount) => sum + amount, 0n)
+	);
 
 
 /**
