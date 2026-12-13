@@ -21,6 +21,11 @@ export const requiredConfigs = [
 		exportName: 'addressBookWidgetConfig', 
 		typeName: 'AddressBookWidgetConfig' 
 	},
+	{
+		path: 'config/assets-screen-config',
+		exportName: 'assetsScreenConfig',
+		typeName: 'AssetsScreenConfig'
+	},
 	{ 
 		path: 'config/button-config', 
 		exportName: 'buttonConfig', 
@@ -30,11 +35,6 @@ export const requiredConfigs = [
 		path: 'config/create-wallet-screen-config', 
 		exportName: 'createWalletScreenConfig', 
 		typeName: 'CreateWalletScreenConfig' 
-	},
-	{ 
-		path: 'config/fee-selector-config', 
-		exportName: 'feeSelectorConfig', 
-		typeName: 'FeeSelectorConfig' 
 	},
 	{ 
 		path: 'config/history-screen-config', 
@@ -64,7 +64,12 @@ export const requiredConfigs = [
 	{ 
 		path: 'config/send-receive-buttons-config', 
 		exportName: 'sendReceiveButtonsConfig', 
-		typeName: 'SendReceiveButtonsConfig' 
+		typeName: 'SendReceiveButtonsConfig'
+	},
+	{
+		path: 'config/settings-network-screen-config',
+		exportName: 'settingsNetworkScreenConfig',
+		typeName: 'SettingsNetworkScreenConfig'
 	},
 	{ 
 		path: 'config/status-card-config', 

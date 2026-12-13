@@ -18,6 +18,7 @@ import React, { useMemo } from 'react';
  * @param {Transaction[]} props.unconfirmed - Unconfirmed transactions.
  * @param {WalletAccount} props.currentAccount - Current user account.
  * @param {boolean} [props.isCurrentAccountMultisig=false] - Whether the current account is a multisig account.
+ * @param {string[]} [props.multisigAddresses] - List of multisig account addresses which the account is cosignatory of.
  * @param {WalletAccount[]} props.walletAccounts - Wallet accounts for the network.
  * @param {object} props.addressBook - Address book instance.
  * @param {NetworkIdentifier} props.networkIdentifier - Network identifier (e.g., 'mainnet').
@@ -30,6 +31,7 @@ export const HistoryWidget = ({
 	unconfirmed,
 	currentAccount,
 	isCurrentAccountMultisig = false,
+	multisigAddresses,
 	walletAccounts,
 	addressBook,
 	networkIdentifier,
@@ -37,9 +39,9 @@ export const HistoryWidget = ({
 	ticker
 }) => {
 	// Combine and tag transactions with their group
-	const transactions = useMemo(() => [
-		...partial.map(tx => ({ ...tx, group: TransactionGroup.PARTIAL })),
-		...unconfirmed.map(tx => ({ ...tx, group: TransactionGroup.UNCONFIRMED }))
+	const listItems = useMemo(() => [
+		...partial.map(transaction => ({ transaction, group: TransactionGroup.PARTIAL })),
+		...unconfirmed.map(transaction => ({ transaction, group: TransactionGroup.UNCONFIRMED }))
 	], [partial, unconfirmed]);
 
 	// Handlers
@@ -56,19 +58,20 @@ export const HistoryWidget = ({
 		<WidgetContainer title={$t('screen_history_widget_title')} onHeaderPress={handleHeaderPress}>
 			<Spacer x="s" y="s">
 				<Stack>
-					{transactions.map(item => (
+					{listItems.map(item => (
 						<TransactionListItem
-							key={`tx-${item.hash || item.id}`}
+							key={`tx-${item.transaction.hash || item.transaction.id}`}
 							group={item.group}
-							transaction={item}
+							transaction={item.transaction}
 							currentAccount={currentAccount}
 							isCurrentAccountMultisig={isCurrentAccountMultisig}
+							multisigAddresses={multisigAddresses}
 							walletAccounts={walletAccounts}
 							addressBook={addressBook}
 							networkIdentifier={networkIdentifier}
 							chainName={chainName}
 							ticker={ticker}
-							onPress={() => handleTransactionPress(item, item.group)}
+							onPress={() => handleTransactionPress(item.transaction, item.group)}
 						/>
 					))}
 				</Stack>

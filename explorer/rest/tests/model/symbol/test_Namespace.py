@@ -42,7 +42,6 @@ class SymbolNamespaceViewTest(TestCase):
 		# Assert:
 		self.assertEqual({
 			'id': 'A95F1F8A96159516',
-			'name': 'A95F1F8A96159516',
 			'namespaceName': 'foo.bar',
 			'namespaceLevels': [
 				{'name': 'foo', 'namespaceId': 'A95F1F8A96159516', 'parentId': None},
@@ -56,7 +55,6 @@ class SymbolNamespaceViewTest(TestCase):
 			'registeredTimestamp': '2026-01-02 03:04:05',
 			'registrationType': 'child',
 			'expirationHeight': 99,
-			'isUnlimitedDuration': False,
 			'subNamespaceCount': 2
 		}, result)
 
@@ -77,12 +75,9 @@ class SymbolNamespaceViewTest(TestCase):
 		result = view.to_dict()
 
 		# Assert:
-		self.assertEqual('E74B99BA41F4AFEE', result['name'])
 		self.assertEqual('E74B99BA41F4AFEE', result['namespaceName'])
 		self.assertEqual('72C0212E67A08BCE', result['aliasMosaicId'])
 		self.assertIsNone(result['aliasAddress'])
-		self.assertIsNone(result['expirationHeight'])
-		self.assertIs(True, result['isUnlimitedDuration'])
 
 	def test_formats_missing_block_timestamp_as_null(self):
 		# Arrange:
