@@ -48,12 +48,6 @@
  */
 
 /**
- * FeeSelector config.
- * @typedef {object} FeeSelectorConfig
- * @property {boolean} isSpeedIconVisible - Whether the fee speed icon is shown on the right side of the selector.
- */
-
-/**
  * Option in a select-type filter config.
  * @typedef {object} FilterOptionConfig
  * @property {string} labelKey - Filter option locale key of the displayed text.
@@ -73,6 +67,12 @@
 /**
  * History screen config.
  * @typedef {object} HistoryScreenConfig
+ * @property {FilterItemConfig[]} filters - Filter config.
+ */
+
+/**
+ * Assets screen config.
+ * @typedef {object} AssetsScreenConfig
  * @property {FilterItemConfig[]} filters - Filter config.
  */
 
@@ -111,6 +111,12 @@
  * SendReceiveButtons config.
  * @typedef {object} SendReceiveButtonsConfig
  * @property {IconColorVariants} iconVariant - Icon variant of the receive and send buttons.
+ */
+
+/**
+ * Settings network screen config.
+ * @typedef {object} SettingsNetworkScreenConfig
+ * @property {Array<'network'|'nodeUrl'|'chainHeight'|'minFeeMultiplier'>} nodeInfoFields - Fields to display in the node info card.
  */
 
 /**

@@ -26,9 +26,10 @@ import ValueTransactionDirection from '@/app/components/ValueTransactionDirectio
 import ValueTransactionHash from '@/app/components/ValueTransactionHash';
 import ValueTransactionType from '@/app/components/ValueTransactionType';
 import config from '@/app/config';
-import { STORAGE_KEY, TRANSACTION_TYPE } from '@/app/constants';
+import { STORAGE_KEY } from '@/app/constants';
 import styles from '@/app/styles/pages/AccountInfo.module.scss';
 import {
+	createAccountTransaction,
 	formatHarvestedBlockCSV,
 	formatMosaicCSV,
 	formatTransactionCSV,
@@ -37,7 +38,8 @@ import {
 	useStorage,
 	useUserCurrencyAmount
 } from '@/app/utils';
-import { pageConfig } from '@/app/variants/page-config';
+import { accountInfoPageConfig } from '@/variant/config/account-info-page-config';
+import { TRANSACTION_TYPE } from '@/variant/transaction/transaction-types';
 import Head from 'next/head';
 import { useTranslation } from 'next-i18next';
 import { serverSideTranslations } from 'next-i18next/serverSideTranslations';
@@ -70,6 +72,7 @@ const AccountInfo = ({ accountInfo, preloadedTransactions }) => {
 	const balanceInUserCurrency = useUserCurrencyAmount(fetchPriceByDate, accountInfo.balance, userCurrency);
 	const { t } = useTranslation();
 	const transactionPagination = usePagination(fetchTransactionPage, preloadedTransactions, { address });
+	const transactions = transactionPagination.data.map(transaction => createAccountTransaction(transaction, address));
 	const harvestedBlockPagination = usePagination(fetchAccountHarvestedBlockPage, [], { address });
 	const mosaics = useClientSideFilter(accountInfo.mosaics);
 	const isMultisigSectionShown = accountInfo.isMultisig || accountInfo.cosignatoryOf.length > 0;
@@ -99,7 +102,7 @@ const AccountInfo = ({ accountInfo, preloadedTransactions }) => {
 			renderValue: value => <ValueTransactionDirection value={value} />
 		},
 		{
-			key: 'account',
+			key: 'accountAddress',
 			size: '20rem',
 			renderValue: value => <ValueAccount address={value} size="md" />
 		},
@@ -382,7 +385,7 @@ const AccountInfo = ({ accountInfo, preloadedTransactions }) => {
 									/>
 								</div>
 								<Table
-									data={transactionPagination.data}
+									data={transactions}
 									columns={transactionTableColumns}
 									renderItemMobile={data => <ItemTransactionMobile data={data} isTimestampShown />}
 									isLoading={transactionPagination.isLoading}
@@ -397,7 +400,7 @@ const AccountInfo = ({ accountInfo, preloadedTransactions }) => {
 						label: t('section_harvested'),
 						content: (
 							<div className="layout-flex-col">
-								{pageConfig.account.showEmptyBlockFilter ? (
+								{accountInfoPageConfig.isEmptyBlockFilterVisible ? (
 									<div className="layout-flex-row-mobile-col">
 										<Filter
 											data={harvestedBlockFilterConfig}

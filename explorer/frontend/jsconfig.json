@@ -7,13 +7,16 @@
 			"@/app/config": ["config/index.js"],
 			"@/app/constants": ["constants/index.js"],
 			"@/app/contexts/*": ["contexts/*"],
+			"@/app/lib/*": ["lib/*"],
 			"@/app/pages/*": ["pages/*"],
 			"@/app/public/*": ["public/*"],
 			"@/app/styles/*": ["styles/*"],
+			"@/app/types/*": ["types/*"],
 			"@/app/utils": ["utils"],
 			"@/app/utils/*": ["utils/*"],
 			"@/app/variants/*": ["variants/*"],
-			"@/app/active-variant/*": ["variants/nem/*"]
+			"@/contract/*": ["contract/*"],
+			"@/variant/*": ["variants/nem/*"]
 		}
 	},
 	"exclude": ["**/node_modules/*", "**/build/*", "**/scripts/*"]

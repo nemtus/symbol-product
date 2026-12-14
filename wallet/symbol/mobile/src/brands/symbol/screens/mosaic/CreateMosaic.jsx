@@ -12,12 +12,11 @@ import {
 	validateMosaicDuration,
 	validateMosaicSupply
 } from './utils';
+import { FeeSelector } from '../../components/FeeSelector';
 import { SymbolRouter } from '../../router/SymbolRouter';
 import {
-	Button,
 	Checkbox,
 	Divider,
-	FeeSelector,
 	SelectTransactionSender,
 	Spacer,
 	Stack,
@@ -27,7 +26,6 @@ import {
 } from '@/app/components';
 import { useStandardTransactionWorkflow } from '@/app/components/templates/TransactionScreenTemplate/hooks';
 import {
-	useDebounce,
 	useInit,
 	useTransactionFees,
 	useTransactionSender,
@@ -37,7 +35,7 @@ import {
 } from '@/app/hooks';
 import { $t } from '@/app/localization';
 import { validateRequired } from '@/app/utils';
-import React, { useEffect } from 'react';
+import React from 'react';
 import Animated, { FadeInDown, FadeInUp, FadeOut, FadeOutUp, withDelay, withTiming } from 'react-native-reanimated';
 
 
@@ -129,23 +127,18 @@ export const CreateMosaic = () => {
 	});
 
 	// Transaction fees
-	const {
-		data: transactionFees,
-		isLoading: isFeesLoading,
-		call: fetchFees
-	} = useTransactionFees(createMosaicTransaction, walletController);
-	const calculateFeesSafely = useDebounce(fetchFees, 1000);
-	useEffect(() => {
-		if (isWalletReady && isFormValid)
-			calculateFeesSafely();
-	}, [isWalletReady, isFormValid, divisibility, supply, duration, isNeverExpiring, flags]);
+	const { data: transactionFees, isReady: isFeesReady } = useTransactionFees({
+		createTransaction: createMosaicTransaction,
+		walletController,
+		isActive: isWalletReady && isFormValid,
+		dependencies: [divisibility, supply, duration, isNeverExpiring, flags]
+	});
 
 	// Derived state
 	const blockGenerationTargetTime = networkProperties?.blockGenerationTargetTime;
 	const isButtonDisabled = !isNetworkConnectionReady
 		|| !isFormValid
-		|| isFeesLoading
-		|| !transactionFees;
+		|| !isFeesReady;
 
 	// Handlers
 	const handleExpiryToggle = isExpiring => {
@@ -180,139 +173,133 @@ export const CreateMosaic = () => {
 			onComplete={handleTransactionSendComplete}
 			walletController={walletController}
 			workflow={workflow}
-			isCustomSendButtonUsed={true}
 			confirmDialogTitle={$t('screen_mosaic_create_dialog_confirm_title')}
 			confirmDialogText={$t('screen_mosaic_create_dialog_confirm_description', { supply, divisibility })}
 		>
-			{buttonProps => (
-				<Spacer bottom="l">
-					<Stack gap="l">
-						{/* Title and description */}
+			<Spacer bottom="l">
+				<Stack gap="l">
+					{/* Title and description */}
+					<Stack gap="none">
+						<StyledText type="title">
+							{$t('screen_mosaic_title_mosaic')}
+						</StyledText>
+						<StyledText type="body">
+							{$t('screen_mosaic_description_mosaic')}
+						</StyledText>
+					</Stack>
+
+					{/* Creator section */}
+					<Stack gap="none">
+						<StyledText type="title" size="s">
+							{$t('screen_mosaic_title_sender')}
+						</StyledText>
+						<SelectTransactionSender
+							value={senderAddress}
+							options={senderOptions}
+							chainName={chainName}
+							isMultisigDisabled
+							onChange={changeSenderAddress}
+						/>
+					</Stack>
+
+					<Divider />
+
+					{/* Quantity section */}
+					<Stack gap="s">
 						<Stack gap="none">
-							<StyledText type="title">
-								{$t('screen_mosaic_title_mosaic')}
+							<StyledText type="title" size="m">
+								{$t('screen_mosaic_title_quantity')}
+							</StyledText>
+							<StyledText>
+								{$t('screen_mosaic_description_quantity')}
+							</StyledText>
+						</Stack>
+						<Stack gap="m">
+							<MosaicPreviewCard
+								supply={supply}
+								divisibility={divisibility}
+								mosaicId={mosaicId}
+							/>
+							<SelectDivisibility
+								value={divisibility}
+								onChange={changeDivisibility}
+							/>
+							<TextBox
+								label={$t('screen_mosaic_label_totalSupply')}
+								keyboardType="decimal-pad"
+								errorMessage={supplyErrorMessage}
+								value={supply}
+								onChange={changeSupply}
+							/>
+						</Stack>
+					</Stack>
+
+					<Divider />
+
+					{/* Duration section */}
+					<Stack gap="l">
+						<Stack gap="none">
+							<StyledText type="title" size="m">
+								{$t('screen_mosaic_title_duration')}
 							</StyledText>
 							<StyledText type="body">
-								{$t('screen_mosaic_description_mosaic')}
+								{$t('screen_mosaic_description_duration')}
 							</StyledText>
 						</Stack>
-
-						{/* Creator section */}
-						<Stack gap="none">
-							<StyledText type="title" size="s">
-								{$t('screen_mosaic_title_sender')}
-							</StyledText>
-							<SelectTransactionSender
-								value={senderAddress}
-								options={senderOptions}
-								chainName={chainName}
-								isMultisigDisabled
-								onChange={changeSenderAddress}
-							/>
-						</Stack>
-
-						<Divider />
-
-						{/* Quantity section */}
-						<Stack gap="s">
-							<Stack gap="none">
-								<StyledText type="title" size="m">
-									{$t('screen_mosaic_title_quantity')}
-								</StyledText>
-								<StyledText>
-									{$t('screen_mosaic_description_quantity')}
-								</StyledText>
-							</Stack>
-							<Stack gap="m">
-								<MosaicPreviewCard
-									supply={supply}
-									divisibility={divisibility}
-									mosaicId={mosaicId}
-								/>
-								<SelectDivisibility
-									value={divisibility}
-									onChange={changeDivisibility}
-								/>
-								<TextBox
-									label={$t('screen_mosaic_label_totalSupply')}
-									keyboardType="decimal-pad"
-									errorMessage={supplyErrorMessage}
-									value={supply}
-									onChange={changeSupply}
-								/>
-							</Stack>
-						</Stack>
-
-						<Divider />
-
-						{/* Duration section */}
-						<Stack gap="l">
-							<Stack gap="none">
-								<StyledText type="title" size="m">
-									{$t('screen_mosaic_title_duration')}
-								</StyledText>
-								<StyledText type="body">
-									{$t('screen_mosaic_description_duration')}
-								</StyledText>
-							</Stack>
-							<Checkbox
-								text={$t('screen_mosaic_checkbox_expires')}
-								value={!isNeverExpiring}
-								onChange={handleExpiryToggle}
-							/>
-							<ExpirationSummaryCard
-								duration={duration}
-								blockGenerationTargetTime={blockGenerationTargetTime}
-								isNeverExpiring={isNeverExpiring}
-							/>
-							{!isNeverExpiring && (
-								<Animated.View
-									entering={FadeInUp.delay(ENTERING_ANIMATION_DELAY)}
-									exiting={FadeOutUp}
-								>
-									<InputDuration
-										duration={duration}
-										blockGenerationTargetTime={blockGenerationTargetTime}
-										errorMessage={durationErrorMessage}
-										onDurationChange={changeDuration}
-									/>
-								</Animated.View>
-							)}
-						</Stack>
-
-						{/* Flags section */}
-						<Animated.View layout={CustomLayout}>
-							<Stack gap="l">
-								<Divider />
-								<Stack gap="s">
-									<StyledText type="title" size="m">
-										{$t('screen_mosaic_title_flags')}
-									</StyledText>
-									<MosaicFlagList
-										flags={flags}
-										onFlagToggle={toggleFlag}
-									/>
-								</Stack>
-							</Stack>
-						</Animated.View>
-
-						{/* Fee selector */}
-						{!!transactionFees && (
-							<Animated.View entering={FadeInDown} exiting={FadeOut}>
-								<FeeSelector
-									title={$t('fieldTitle_transactionFee')}
-									feeTiers={transactionFees}
-									value={transactionSpeed}
-									ticker={ticker}
-									onChange={changeTransactionSpeed}
+						<Checkbox
+							text={$t('screen_mosaic_checkbox_expires')}
+							value={!isNeverExpiring}
+							onChange={handleExpiryToggle}
+						/>
+						<ExpirationSummaryCard
+							duration={duration}
+							blockGenerationTargetTime={blockGenerationTargetTime}
+							isNeverExpiring={isNeverExpiring}
+						/>
+						{!isNeverExpiring && (
+							<Animated.View
+								entering={FadeInUp.delay(ENTERING_ANIMATION_DELAY)}
+								exiting={FadeOutUp}
+							>
+								<InputDuration
+									duration={duration}
+									blockGenerationTargetTime={blockGenerationTargetTime}
+									errorMessage={durationErrorMessage}
+									onDurationChange={changeDuration}
 								/>
 							</Animated.View>
 						)}
-
-						<Button {...buttonProps} />
 					</Stack>
-				</Spacer>
-			)}
+
+					{/* Flags section */}
+					<Animated.View layout={CustomLayout}>
+						<Stack gap="l">
+							<Divider />
+							<Stack gap="s">
+								<StyledText type="title" size="m">
+									{$t('screen_mosaic_title_flags')}
+								</StyledText>
+								<MosaicFlagList
+									flags={flags}
+									onFlagToggle={toggleFlag}
+								/>
+							</Stack>
+						</Stack>
+					</Animated.View>
+
+					{/* Fee selector */}
+					{!!transactionFees && (
+						<Animated.View entering={FadeInDown} exiting={FadeOut}>
+							<FeeSelector
+								feeTiers={transactionFees}
+								value={transactionSpeed}
+								ticker={ticker}
+								onChange={changeTransactionSpeed}
+							/>
+						</Animated.View>
+					)}
+				</Stack>
+			</Spacer>
 		</TransactionScreenTemplate>
 	);
 };

@@ -26,7 +26,6 @@ class SymbolNamespaceView:  # pylint: disable=too-many-instance-attributes
 
 		return {
 			'id': self.namespace_id,
-			'name': self.namespace_id,
 			'namespaceName': self.full_name if self.full_name is not None else self.namespace_id,
 			'namespaceLevels': self.levels,
 			'aliasType': self.alias_type,
@@ -36,7 +35,6 @@ class SymbolNamespaceView:  # pylint: disable=too-many-instance-attributes
 			'registeredHeight': self.start_height,
 			'registeredTimestamp': format_timestamp(self.start_timestamp),
 			'registrationType': self.registration_type,
-			'expirationHeight': self.end_height,
-			'isUnlimitedDuration': self.end_height is None,
+			'expirationHeight': 0 if self.end_height is None else self.end_height,
 			'subNamespaceCount': self.sub_namespace_count
 		}

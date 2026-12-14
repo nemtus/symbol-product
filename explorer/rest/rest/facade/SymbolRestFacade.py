@@ -11,17 +11,21 @@ from rest.model.common import STATISTICS_CACHE_MAX_ENTRIES, STATISTICS_CACHE_TTL
 from rest.model.format import format_timestamp
 from rest.model.symbol.Account import SymbolAccountListView, SymbolAccountStatisticsView, SymbolAccountView
 from rest.model.symbol.Block import SymbolBlockStatisticsView
+from rest.model.symbol.Harvest import SymbolHarvestView
 from rest.model.symbol.HarvestingBalanceRange import HarvestingBalanceRange
 from rest.model.symbol.Metadata import SymbolMetadataView
 from rest.model.symbol.MosaicRestriction import create_mosaic_restriction_dto
+from rest.model.symbol.Node import SymbolNodeView
 from rest.model.symbol.Receipt import SymbolReceiptView
-from rest.model.symbol.Transaction import SymbolTransactionDetailView, SymbolTransactionView
+from rest.model.symbol.Transaction import SymbolTransactionDetailView
+from rest.model.symbol.TransactionView import SymbolTransactionView
 from rest.model.symbol.validation import SymbolDataInvalid
 
 DATABASE_UNAVAILABLE_MESSAGE = 'Symbol database is unavailable'
 
 
-class SymbolRestFacade:  # pylint: disable=too-many-instance-attributes
+# The Symbol route groups share one facade and its injected dependencies.
+class SymbolRestFacade:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
 	"""Symbol Rest Facade."""
 
 	# The facade owns independent REST dependencies, account settings and the statistics cache.
@@ -130,6 +134,16 @@ class SymbolRestFacade:  # pylint: disable=too-many-instance-attributes
 		blocks = self.symbol_db.get_block_statistics()
 		return SymbolBlockStatisticsView(blocks).to_dict(self.native_mosaic_info)
 
+	def get_nodes(self):
+		"""Returns the ordered Symbol node snapshot as DTOs."""
+
+		return [SymbolNodeView(record).to_dict() for record in self.symbol_db.get_nodes()]
+
+	def get_node_statistics(self):
+		"""Returns the total number of nodes in the snapshot."""
+
+		return {'total': self.symbol_db.get_node_count()}
+
 	def try_get_related_metadata(self, query):
 		"""Returns a metadata page, or None when its parent is absent."""
 
@@ -203,7 +217,7 @@ class SymbolRestFacade:  # pylint: disable=too-many-instance-attributes
 		"""Gets a confirmed transaction page."""
 
 		transactions = self.symbol_db.get_transactions(query)
-		return [SymbolTransactionView(transaction).to_dict(self.native_mosaic_info) for transaction in transactions]
+		return [SymbolTransactionView(transaction).to_dict() for transaction in transactions]
 
 	def get_transaction_statistics(self):
 		"""Gets Symbol transaction statistics."""
@@ -250,6 +264,10 @@ class SymbolRestFacade:  # pylint: disable=too-many-instance-attributes
 			if record.transaction.transaction_type == TransactionType.AGGREGATE_BONDED.value:
 				lock_payload = await self.node_backing.try_get_hash_lock(transaction_hash)
 				record = record._replace(hash_lock=self.node_backing.to_hash_lock_record(lock_payload))
+
+			view_items = self.node_backing.to_view_items(payload, transaction_hash)
+			views = self.symbol_db.get_unconfirmed_transactions(view_items, self.network)
+			record = record._replace(view=views[0])
 			record = self.symbol_db.supplement_transaction_detail(bytes.fromhex(transaction_hash), record)
 			return SymbolTransactionDetailView(record, group).to_dict(self.native_mosaic_info, self.network)
 		except (SymbolNodeUnavailable, SymbolDataInvalid) as error:
@@ -289,10 +307,23 @@ class SymbolRestFacade:  # pylint: disable=too-many-instance-attributes
 			self.account_refresh_max_age_seconds, self.harvesting_active_window_days, self.harvesting_balance_range)
 		return SymbolAccountStatisticsView(statistics).to_dict()
 
+	def get_account_harvests(self, query):
+		"""Gets the per-block harvest rewards received by a Symbol address."""
+
+		return [SymbolHarvestView(*record).to_dict(self.native_mosaic_info) for record in self.symbol_db.get_account_harvests(query)]
+
 	async def get_unconfirmed_transactions(self):
-		"""Gets pending Symbol transactions."""
+		"""Gets unconfirmed Symbol transactions."""
 
-		unconfirmed_transactions = await self.symbol_connector.get_unconfirmed_transactions()
+		return await self._get_pending_transactions(self.symbol_connector.get_unconfirmed_transactions)
 
-		views = self.symbol_db.get_unconfirmed_transactions(unconfirmed_transactions, self.network)
-		return [view.to_dict() for view in views]
+	async def get_partial_transactions(self):
+		"""Gets partial Symbol transactions (aggregate bonded, awaiting cosignatures)."""
+
+		return await self._get_pending_transactions(self.symbol_connector.get_partial_transactions)
+
+	async def _get_pending_transactions(self, get_node_transactions):
+		node_transactions = await get_node_transactions()
+		transactions = self.symbol_db.get_unconfirmed_transactions(node_transactions, self.network)
+
+		return [SymbolTransactionView(transaction).to_dict() for transaction in transactions]
