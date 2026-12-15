@@ -8,7 +8,7 @@ from common.symbol.ReceiptTypes import RECEIPT_TYPE_LABELS
 from common.symbol.Transaction import MESSAGE_TYPE_LABELS
 from psycopg2 import Error as PsycopgError
 from psycopg2 import errorcodes
-from psycopg2.extras import Json
+from psycopg2.extras import Json, execute_values
 from symbolchain.sc import ReceiptType, TransactionType
 from zenlog import log
 
@@ -151,6 +151,10 @@ SYMBOL_BLOCK_DEFINITIONS = [
 	'created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP',
 	'updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP'
 ]
+SYMBOL_BLOCK_STORAGE_PARAMETERS = [
+	'autovacuum_vacuum_insert_threshold = 20000',
+	'autovacuum_vacuum_insert_scale_factor = 0'
+]
 SYMBOL_ACCOUNT_REFRESH_STATE_DEFINITIONS = [
 	'id int PRIMARY KEY DEFAULT 1',
 	'last_successful_run_id varchar',
@@ -254,6 +258,8 @@ ACCOUNT_REFRESH_INDEXES = [
 	'ON symbol_account_refresh_accounts(refresh_run_id, account_search_order ASC, address)',
 	'CREATE INDEX IF NOT EXISTS idx_symbol_account_refresh_accounts_address_text '
 	'ON symbol_account_refresh_accounts(refresh_run_id, address_text)',
+	'CREATE INDEX IF NOT EXISTS idx_symbol_account_refresh_accounts_address_height_desc '
+	'ON symbol_account_refresh_accounts(refresh_run_id, address_height DESC NULLS LAST, address)',
 	'CREATE INDEX IF NOT EXISTS idx_symbol_account_refresh_mosaics_mosaic_amount_desc '
 	'ON symbol_account_refresh_mosaics(refresh_run_id, mosaic_id, amount DESC, address)',
 	'CREATE INDEX IF NOT EXISTS idx_symbol_account_refresh_mosaics_address '
@@ -510,6 +516,22 @@ SYMBOL_RECEIPT_INDEXES = [
 	'CREATE INDEX IF NOT EXISTS idx_symbol_receipts_recipient_group_height ON symbol_receipts(recipient_address, receipt_group, height DESC)',
 	'CREATE INDEX IF NOT EXISTS idx_symbol_receipts_mosaic ON symbol_receipts(mosaic_id)'
 ]
+SYMBOL_NODE_DEFINITIONS = [
+	'list_order int PRIMARY KEY',
+	'main_public_key bytea NOT NULL',
+	'node_public_key bytea',
+	'endpoint varchar NOT NULL',
+	'name varchar NOT NULL',
+	'version varchar NOT NULL',
+	'height bigint NOT NULL',
+	'finalized_height bigint NOT NULL',
+	'balance numeric NOT NULL',
+	'roles smallint NOT NULL',
+	'is_healthy boolean',
+	'is_ssl_enabled boolean',
+	'rest_version varchar',
+	'synced_at timestamp NOT NULL'
+]
 
 
 def _create_enum_type(cursor, name, values):
@@ -526,8 +548,9 @@ def _create_enum_type(cursor, name, values):
 	)
 
 
-def _create_table(cursor, name, definitions):
-	cursor.execute(f'CREATE TABLE IF NOT EXISTS {name} ({", ".join(definitions)})')
+def _create_table(cursor, name, definitions, storage_parameters=None):
+	with_clause = f' WITH ({", ".join(storage_parameters)})' if storage_parameters else ''
+	cursor.execute(f'CREATE TABLE IF NOT EXISTS {name} ({", ".join(definitions)}){with_clause}')
 
 
 class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-methods
@@ -578,7 +601,7 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 			return
 
 	def create_tables(self):  # pylint: disable=too-many-statements
-		"""Creates Symbol block synchronization tables."""
+		"""Creates Symbol puller tables."""
 
 		cursor = self.connection.cursor()
 		_create_enum_type(cursor, 'symbol_account_type', ACCOUNT_TYPE_VALUES)
@@ -599,7 +622,7 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 		_create_enum_type(cursor, 'symbol_lock_status', SYMBOL_LOCK_STATUS_VALUES)
 		_create_enum_type(cursor, 'symbol_lock_hash_algorithm', SYMBOL_LOCK_HASH_ALGORITHM_VALUES)
 		_create_table(cursor, 'symbol_sync_state', SYMBOL_SYNC_STATE_DEFINITIONS)
-		_create_table(cursor, 'symbol_blocks', SYMBOL_BLOCK_DEFINITIONS)
+		_create_table(cursor, 'symbol_blocks', SYMBOL_BLOCK_DEFINITIONS, SYMBOL_BLOCK_STORAGE_PARAMETERS)
 		# These definitions initialize new tables; upgrade existing account refresh tables with
 		# puller.workflows.migrate_account_refresh before starting the new Puller.
 		_create_table(cursor, 'symbol_account_refresh_state', SYMBOL_ACCOUNT_REFRESH_STATE_DEFINITIONS)
@@ -637,8 +660,16 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 		_create_table(cursor, 'symbol_transaction_addresses', SYMBOL_TRANSACTION_ADDRESS_DEFINITIONS)
 		_create_table(cursor, 'symbol_receipts', SYMBOL_RECEIPT_DEFINITIONS)
 		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_blocks_height_desc ON symbol_blocks(height DESC)')
+		cursor.execute('''
+			CREATE INDEX IF NOT EXISTS idx_symbol_blocks_tx_statistics_cover
+			ON symbol_blocks(height) INCLUDE (timestamp, transactions_count, total_transactions_count)
+		''')
 		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_blocks_timestamp ON symbol_blocks(timestamp)')
 		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_blocks_signer_address ON symbol_blocks(signer_address)')
+		cursor.execute('''
+			CREATE INDEX IF NOT EXISTS idx_symbol_blocks_beneficiary_timestamp_cover
+			ON symbol_blocks(beneficiary_address, timestamp) INCLUDE (height)
+		''')
 		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_accounts_importance_desc ON symbol_accounts(importance DESC)')
 		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_accounts_address_height ON symbol_accounts(address_height)')
 		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_accounts_harvesting ON symbol_accounts(is_harvesting_active)')
@@ -661,10 +692,20 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 			ON symbol_transactions(type, height DESC, id DESC)
 		''')
 		cursor.execute('''
+			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_top_level_type_height
+			ON symbol_transactions(type, height DESC, id DESC)
+			WHERE is_embedded = false
+		''')
+		cursor.execute('''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_signer_height
 			ON symbol_transactions(signer_public_key, height DESC, id DESC)
 		''')
 		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_transactions_signer_address ON symbol_transactions(signer_address)')
+		cursor.execute('''
+			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_top_level_signer_address_height
+			ON symbol_transactions(signer_address, height DESC, id DESC)
+			WHERE is_embedded = false
+		''')
 		cursor.execute('''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_recipient_height
 			ON symbol_transactions(recipient_address, height DESC, id DESC)
@@ -675,18 +716,41 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 			ON symbol_transaction_mosaics(mosaic_id, height DESC, transaction_id)
 		''')
 		cursor.execute('''
-			CREATE INDEX IF NOT EXISTS idx_symbol_transaction_mosaics_mosaic_role_height
-			ON symbol_transaction_mosaics(mosaic_id, role, height DESC, transaction_id)
+			CREATE INDEX IF NOT EXISTS idx_symbol_transaction_mosaics_mosaic_role_list_order
+			ON symbol_transaction_mosaics(mosaic_id, role, height DESC, transaction_id DESC) INCLUDE (position)
 		''')
 		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_transaction_mosaics_height ON symbol_transaction_mosaics(height)')
 		cursor.execute('''
-			CREATE INDEX IF NOT EXISTS idx_symbol_transaction_addresses_address_height
-			ON symbol_transaction_addresses(address, height DESC, transaction_id)
+			CREATE INDEX IF NOT EXISTS idx_symbol_transaction_addresses_address_list_order
+			ON symbol_transaction_addresses(address, height DESC, transaction_id DESC) INCLUDE (role)
 		''')
 		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_transaction_addresses_height ON symbol_transaction_addresses(height)')
 		for index_sql in SYMBOL_RECEIPT_INDEXES:
 			cursor.execute(index_sql)
+		_create_table(cursor, 'symbol_nodes', SYMBOL_NODE_DEFINITIONS)
 		self._commit()
+
+	def replace_nodes(self, node_rows):
+		"""Replaces the complete Symbol node snapshot in one transaction."""
+
+		with self._database_transaction() as cursor:
+			# Serialize replacements while allowing readers to see the previous snapshot until commit.
+			cursor.execute('LOCK TABLE symbol_nodes IN EXCLUSIVE MODE')
+			cursor.execute('DELETE FROM symbol_nodes')
+			execute_values(
+				cursor,
+				'''
+				INSERT INTO symbol_nodes (
+					list_order, main_public_key, node_public_key, endpoint, name, version, height, finalized_height,
+					balance, roles, is_healthy, is_ssl_enabled, rest_version, synced_at
+				) VALUES %s
+				''',
+				node_rows,
+				template='''(
+					%(list_order)s, %(main_public_key)s, %(node_public_key)s, %(endpoint)s, %(name)s, %(version)s,
+					%(height)s, %(finalized_height)s, %(balance)s, %(roles)s, %(is_healthy)s, %(is_ssl_enabled)s,
+					%(rest_version)s, %(synced_at)s
+				)''')
 
 	def check_connection(self):
 		"""Checks whether the configured Symbol database is reachable and initialized."""
