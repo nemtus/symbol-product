@@ -1,4 +1,5 @@
 # pylint: disable=too-many-lines
+import re
 import threading
 import time
 from collections import namedtuple
@@ -90,6 +91,7 @@ ACCOUNT_RETENTION_BATCH_SIZE = 5000
 ACCOUNT_RETENTION_MIN_BATCH_SIZE = 500
 ACCOUNT_RETENTION_MAX_BATCHES = 20
 SYMBOL_WORKFLOW_LOCK_KEY = (0x53594D42, 0x41434354)
+INDEX_DECLARATION_PATTERN = re.compile(r'\s*CREATE INDEX IF NOT EXISTS (?P<index_name>\w+)\s+ON (?P<table_name>\w+)\s*\(')
 ACCOUNT_REFRESH_STATE_COLUMNS = [
 	'last_successful_run_id',
 	'previous_successful_run_id',
@@ -117,6 +119,12 @@ SYMBOL_SYNC_STATE_DEFINITIONS = [
 	'dirty_state_from_height bigint',
 	'updated_at timestamp DEFAULT CURRENT_TIMESTAMP',
 	'CONSTRAINT symbol_sync_state_singleton CHECK (id = 1)'
+]
+SYMBOL_SYNC_OBSERVATION_DEFINITIONS = [
+	'persisted_height bigint PRIMARY KEY',
+	'refresh_from_height bigint NOT NULL',
+	'observed_chain_height bigint NOT NULL',
+	'observed_finalized_height bigint NOT NULL'
 ]
 SYMBOL_BLOCK_DEFINITIONS = [
 	'height bigint PRIMARY KEY',
@@ -564,6 +572,23 @@ def _create_table(cursor, name, definitions, storage_parameters=None):
 	cursor.execute(f'CREATE TABLE IF NOT EXISTS {name} ({", ".join(definitions)}){with_clause}')
 
 
+def _create_index(cursor, index_sql):
+	match = INDEX_DECLARATION_PATTERN.match(index_sql)
+	if not match:
+		raise ValueError(f'unsupported index declaration: {index_sql}')
+
+	# CREATE INDEX IF NOT EXISTS takes a SHARE lock before checking the name, which can cancel autovacuum.
+	cursor.execute('''
+		SELECT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_class AS relation
+			JOIN pg_catalog.pg_class AS indexed_table ON indexed_table.oid = to_regclass(%s)
+			WHERE relation.relname = %s AND relation.relnamespace = indexed_table.relnamespace
+		)
+	''', (match['table_name'], match['index_name']))
+	if not cursor.fetchone()[0]:
+		cursor.execute(index_sql)
+
+
 class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-methods
 	"""Database containing Symbol blockchain data."""
 
@@ -633,6 +658,7 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 		_create_enum_type(cursor, 'symbol_lock_status', SYMBOL_LOCK_STATUS_VALUES)
 		_create_enum_type(cursor, 'symbol_lock_hash_algorithm', SYMBOL_LOCK_HASH_ALGORITHM_VALUES)
 		_create_table(cursor, 'symbol_sync_state', SYMBOL_SYNC_STATE_DEFINITIONS)
+		_create_table(cursor, 'symbol_sync_observations', SYMBOL_SYNC_OBSERVATION_DEFINITIONS)
 		_create_table(cursor, 'symbol_blocks', SYMBOL_BLOCK_DEFINITIONS, SYMBOL_BLOCK_STORAGE_PARAMETERS)
 		# These definitions initialize new tables; upgrade existing account refresh tables with
 		# puller.workflows.migrate_account_refresh before starting the new Puller.
@@ -645,102 +671,102 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 		_create_table(cursor, 'symbol_account_refresh_mosaics', SYMBOL_ACCOUNT_REFRESH_MOSAIC_DEFINITIONS)
 		_create_table(cursor, 'symbol_account_list_ranks', SYMBOL_ACCOUNT_LIST_RANK_DEFINITIONS)
 		for index_sql in ACCOUNT_REFRESH_STATE_INDEXES:
-			cursor.execute(index_sql)
+			_create_index(cursor, index_sql)
 		for index_sql in ACCOUNT_REFRESH_INDEXES:
-			cursor.execute(index_sql)
+			_create_index(cursor, index_sql)
 		_create_table(cursor, 'symbol_namespaces', SYMBOL_NAMESPACE_DEFINITIONS)
 		_create_table(cursor, 'symbol_alias_names', SYMBOL_ALIAS_NAME_DEFINITIONS)
 		for index_sql in SYMBOL_NAMESPACE_INDEXES:
-			cursor.execute(index_sql)
+			_create_index(cursor, index_sql)
 		_create_table(cursor, 'symbol_mosaics', SYMBOL_MOSAIC_DEFINITIONS)
 		for index_sql in SYMBOL_MOSAIC_INDEXES:
-			cursor.execute(index_sql)
+			_create_index(cursor, index_sql)
 		_create_table(cursor, 'symbol_metadata', SYMBOL_METADATA_DEFINITIONS)
 		for index_sql in SYMBOL_METADATA_INDEXES:
-			cursor.execute(index_sql)
+			_create_index(cursor, index_sql)
 		_create_table(cursor, 'symbol_mosaic_restrictions', SYMBOL_MOSAIC_RESTRICTION_DEFINITIONS)
 		for index_sql in SYMBOL_MOSAIC_RESTRICTION_INDEXES:
-			cursor.execute(index_sql)
+			_create_index(cursor, index_sql)
 		_create_table(cursor, 'symbol_account_restrictions', SYMBOL_ACCOUNT_RESTRICTION_DEFINITIONS)
 		for index_sql in SYMBOL_ACCOUNT_RESTRICTION_INDEXES:
-			cursor.execute(index_sql)
+			_create_index(cursor, index_sql)
 		_create_table(cursor, 'symbol_hash_locks', SYMBOL_HASH_LOCK_DEFINITIONS)
 		_create_table(cursor, 'symbol_secret_locks', SYMBOL_SECRET_LOCK_DEFINITIONS)
 		for index_sql in SYMBOL_LOCK_INDEXES:
-			cursor.execute(index_sql)
+			_create_index(cursor, index_sql)
 		cursor.execute('CREATE SEQUENCE IF NOT EXISTS symbol_transaction_list_sequence_seq')
 		_create_table(cursor, 'symbol_transactions', SYMBOL_TRANSACTION_DEFINITIONS)
 		_create_table(cursor, 'symbol_transaction_mosaics', SYMBOL_TRANSACTION_MOSAIC_DEFINITIONS)
 		_create_table(cursor, 'symbol_transaction_addresses', SYMBOL_TRANSACTION_ADDRESS_DEFINITIONS)
 		_create_table(cursor, 'symbol_receipts', SYMBOL_RECEIPT_DEFINITIONS)
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_blocks_height_desc ON symbol_blocks(height DESC)')
-		cursor.execute('''
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_blocks_height_desc ON symbol_blocks(height DESC)')
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_blocks_tx_statistics_cover
 			ON symbol_blocks(height) INCLUDE (timestamp, transactions_count, total_transactions_count)
 		''')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_blocks_timestamp ON symbol_blocks(timestamp)')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_blocks_signer_address ON symbol_blocks(signer_address)')
-		cursor.execute('''
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_blocks_timestamp ON symbol_blocks(timestamp)')
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_blocks_signer_address ON symbol_blocks(signer_address)')
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_blocks_beneficiary_timestamp_cover
 			ON symbol_blocks(beneficiary_address, timestamp) INCLUDE (height)
 		''')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_accounts_importance_desc ON symbol_accounts(importance DESC)')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_accounts_address_height ON symbol_accounts(address_height)')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_accounts_harvesting ON symbol_accounts(is_harvesting_active)')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_accounts_eligible ON symbol_accounts(is_eligible_for_harvesting)')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_account_mosaics_address ON symbol_account_mosaics(address)')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_account_mosaics_mosaic ON symbol_account_mosaics(mosaic_id)')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_transactions_height_all ON symbol_transactions(height)')
-		cursor.execute('''
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_accounts_importance_desc ON symbol_accounts(importance DESC)')
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_accounts_address_height ON symbol_accounts(address_height)')
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_accounts_harvesting ON symbol_accounts(is_harvesting_active)')
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_accounts_eligible ON symbol_accounts(is_eligible_for_harvesting)')
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_account_mosaics_address ON symbol_account_mosaics(address)')
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_account_mosaics_mosaic ON symbol_account_mosaics(mosaic_id)')
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_transactions_height_all ON symbol_transactions(height)')
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_height_desc
 			ON symbol_transactions(height DESC, id DESC)
 			WHERE is_embedded = false
 		''')
-		cursor.execute('''
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_list_sequence_desc
 			ON symbol_transactions(list_sequence DESC)
 			WHERE is_embedded = false
 		''')
-		cursor.execute('''
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_type_height
 			ON symbol_transactions(type, height DESC, id DESC)
 		''')
-		cursor.execute('''
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_top_level_type_height
 			ON symbol_transactions(type, height DESC, id DESC)
 			WHERE is_embedded = false
 		''')
-		cursor.execute('''
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_signer_height
 			ON symbol_transactions(signer_public_key, height DESC, id DESC)
 		''')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_transactions_signer_address ON symbol_transactions(signer_address)')
-		cursor.execute('''
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_transactions_signer_address ON symbol_transactions(signer_address)')
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_top_level_signer_address_height
 			ON symbol_transactions(signer_address, height DESC, id DESC)
 			WHERE is_embedded = false
 		''')
-		cursor.execute('''
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transactions_recipient_height
 			ON symbol_transactions(recipient_address, height DESC, id DESC)
 		''')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_transactions_timestamp ON symbol_transactions(timestamp)')
-		cursor.execute('''
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_transactions_timestamp ON symbol_transactions(timestamp)')
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transaction_mosaics_mosaic_height
 			ON symbol_transaction_mosaics(mosaic_id, height DESC, transaction_id)
 		''')
-		cursor.execute('''
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transaction_mosaics_mosaic_role_list_order
 			ON symbol_transaction_mosaics(mosaic_id, role, height DESC, transaction_id DESC) INCLUDE (position)
 		''')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_transaction_mosaics_height ON symbol_transaction_mosaics(height)')
-		cursor.execute('''
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_transaction_mosaics_height ON symbol_transaction_mosaics(height)')
+		_create_index(cursor, '''
 			CREATE INDEX IF NOT EXISTS idx_symbol_transaction_addresses_address_list_order
 			ON symbol_transaction_addresses(address, height DESC, transaction_id DESC) INCLUDE (role)
 		''')
-		cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_transaction_addresses_height ON symbol_transaction_addresses(height)')
+		_create_index(cursor, 'CREATE INDEX IF NOT EXISTS idx_symbol_transaction_addresses_height ON symbol_transaction_addresses(height)')
 		for index_sql in SYMBOL_RECEIPT_INDEXES:
-			cursor.execute(index_sql)
+			_create_index(cursor, index_sql)
 		_create_table(cursor, 'symbol_nodes', SYMBOL_NODE_DEFINITIONS)
 		self._commit()
 
@@ -787,10 +813,46 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 			self._execute_upsert_sync_state(cursor, sync_state)
 
 	def checkpoint_sync_state(self, sync_state):
-		"""Publishes one fully written Symbol batch and clears its dirty marker atomically."""
+		"""Atomically publishes a batch, clears its dirty marker and prunes finalized observations."""
 
 		with self._database_transaction() as cursor:
 			self._execute_upsert_sync_state(cursor, sync_state)
+			if sync_state['finalized_height'] is not None:
+				cursor.execute('DELETE FROM symbol_sync_observations WHERE observed_chain_height <= %s', (sync_state['finalized_height'],))
+
+	def record_sync_observation(self, persisted_height, refresh_from_height, observed_chain_height, observed_finalized_height):
+		"""Records the local evidence floor and the range of unfinalized node state observed at a persisted height."""
+
+		with self._database_transaction() as cursor:
+			self._execute_record_sync_observation(
+				cursor, persisted_height, refresh_from_height, observed_chain_height, observed_finalized_height)
+
+	@staticmethod
+	def _execute_record_sync_observation(cursor, persisted_height, refresh_from_height, observed_chain_height, observed_finalized_height):
+		cursor.execute(
+			'''
+			INSERT INTO symbol_sync_observations (persisted_height, refresh_from_height, observed_chain_height, observed_finalized_height)
+			VALUES (%s, %s, %s, %s)
+			ON CONFLICT (persisted_height) DO UPDATE SET
+				refresh_from_height = LEAST(symbol_sync_observations.refresh_from_height, EXCLUDED.refresh_from_height),
+				observed_chain_height = GREATEST(symbol_sync_observations.observed_chain_height, EXCLUDED.observed_chain_height),
+				observed_finalized_height = LEAST(symbol_sync_observations.observed_finalized_height, EXCLUDED.observed_finalized_height)
+			''',
+			(persisted_height, refresh_from_height, observed_chain_height, observed_finalized_height))
+
+	def get_rollback_refresh_floor(self, fork_height):
+		"""Gets the earliest local evidence height of any key fetched while the node was at or above the fork."""
+
+		with self._database_transaction() as cursor:
+			cursor.execute(
+				'''
+				SELECT MIN(refresh_from_height) FROM symbol_sync_observations
+				WHERE refresh_from_height < %s AND observed_chain_height >= %s AND observed_finalized_height < %s
+				''',
+				(fork_height, fork_height, fork_height))
+			floor = cursor.fetchone()[0]
+
+		return fork_height if floor is None else floor
 
 	def mark_sync_write_intent(self, height):
 		"""Persists the earliest height whose batch may start a local write."""
@@ -2437,11 +2499,14 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 			self._delete_rollback_affected_rows_from_height(cursor, height)
 			self._stale_mark_account_refresh_state_if_needed(cursor, height)
 
-	def repair_rollback_from_height(self, height, sync_state, refresh_entries):
+	def repair_rollback_from_height(self, height, sync_state, refresh_entries, observation=None):
 		"""Repairs rollbacked chain and refreshed current state in one transaction."""
 
 		with self._database_transaction() as cursor:
 			self._delete_rollback_affected_rows_from_height(cursor, height)
+			if observation is not None:
+				self._execute_record_sync_observation(cursor, *observation)
+
 			self._stale_mark_account_refresh_state_if_needed(cursor, height)
 			self._execute_namespace_entries(cursor, refresh_entries.namespace_entries)
 			self._execute_mosaic_entries(cursor, refresh_entries.mosaic_entries)
@@ -2455,6 +2520,7 @@ class SymbolDatabase(DatabaseConnection):  # pylint: disable=too-many-public-met
 
 	@staticmethod
 	def _delete_rollback_affected_rows_from_height(cursor, height):
+		cursor.execute('DELETE FROM symbol_sync_observations WHERE persisted_height >= %s', (height,))
 		cursor.execute('DELETE FROM symbol_transaction_mosaics WHERE height >= %s', (height,))
 		cursor.execute('DELETE FROM symbol_transaction_addresses WHERE height >= %s', (height,))
 		cursor.execute('DELETE FROM symbol_transactions WHERE height >= %s', (height,))
