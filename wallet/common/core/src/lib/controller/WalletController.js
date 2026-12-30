@@ -11,6 +11,7 @@ import {
 	WalletAccountType
 } from '../../constants';
 import { ControllerError } from '../../error/ControllerError';
+import { walletAccountFromPublicAccount } from '../../utils/account';
 import { validateFacade, validateNamespacedFacade } from '../../utils/helper';
 import { createLogger } from '../../utils/logger';
 import { cloneNetworkArrayMap, cloneNetworkObjectMap, createNetworkMap } from '../../utils/network';
@@ -465,7 +466,7 @@ export class WalletController {
 		const seedAccounts = await mnemonicKeystore.getAccounts();
 		const walletAccounts = createNetworkMap(
 			networkIdentifier =>
-				[{ ...seedAccounts[networkIdentifier][0], name }],
+				[walletAccountFromPublicAccount(seedAccounts[networkIdentifier][0], name)],
 			this.networkIdentifiers
 		);
 
@@ -497,11 +498,10 @@ export class WalletController {
 	addSeedAccount = async ({ name, networkIdentifier, index, type = WalletAccountType.MNEMONIC }) => {
 		// Add account FROM keystore (by index)
 		const keystore = this.#accessKeystore(type);
-		const account = await keystore.getSeedAccount(networkIdentifier, index);
-		account.name = name;
+		const publicAccount = await keystore.getSeedAccount(networkIdentifier, index);
 
 		// Add account to the wallet
-		return this.#addAccount(account);
+		return this.#addAccount(publicAccount, name);
 	};
 
 	/**
@@ -516,20 +516,22 @@ export class WalletController {
 	addExternalAccount = async ({ privateKey, name, networkIdentifier }, password) => {
 		// Add account TO keystore (by private key)
 		const keystore = this.#accessKeystore(WalletAccountType.EXTERNAL);
-		const account = await keystore.addAccount(privateKey, networkIdentifier, password);
-		account.name = name;
+		const publicAccount = await keystore.addAccount(privateKey, networkIdentifier, password);
 
 		// Add account to the wallet
-		return this.#addAccount(account);
+		return this.#addAccount(publicAccount, name);
 	};
 
 	/**
 	 * Add an account to the wallet. Used internally by addSeedAccount and addExternalAccount methods.
-	 * @param {WalletAccount} account - account object to add
+	 * @param {PublicAccount} publicAccount - public account to add
+	 * @param {string} name - account name
 	 * @returns {Promise<WalletAccount>} - a promise that resolves when the account is added
 	 * @throws {ControllerError} - if the account already exists in the wallet
 	 */
-	#addAccount = async account => {
+	#addAccount = async (publicAccount, name) => {
+		const account = walletAccountFromPublicAccount(publicAccount, name);
+
 		// Load existing accounts from persistent storage
 		const accounts = await this.#loadAccounts();
 		const networkAccounts = accounts[account.networkIdentifier];
@@ -754,23 +756,27 @@ export class WalletController {
 	/**
 	 * Fetch transaction status by transaction hash
 	 * @param {string} transactionHash - transaction hash
+	 * @param {string} [accountPublicKey] - wallet account public key, defaults to the current account
 	 * @returns {Promise<{group: string}>} - transaction status object
 	 */
-	fetchTransactionStatus = async transactionHash => {
-		const { networkProperties } = this._state;
+	fetchTransactionStatus = async (transactionHash, accountPublicKey = this._state.currentAccountPublicKey) => {
+		const { networkProperties, networkIdentifier } = this._state;
+		const account = this.#getAccount(networkIdentifier, accountPublicKey);
 
-		return this._api.transaction.fetchTransactionStatus(networkProperties, transactionHash, this.currentAccount);
+		return this._api.transaction.fetchTransactionStatus(networkProperties, transactionHash, account);
 	};
 
 	/**
 	 * Fetch transaction info by transaction hash
 	 * @param {string} transactionHash - transaction hash
+	 * @param {string} [accountPublicKey] - wallet account public key, defaults to the current account
 	 * @returns {Promise<Transaction>} - transaction info object
 	 */
-	fetchAccountTransaction = async transactionHash => {
-		const { networkProperties } = this._state;
+	fetchAccountTransaction = async (transactionHash, accountPublicKey = this._state.currentAccountPublicKey) => {
+		const { networkProperties, networkIdentifier } = this._state;
+		const account = this.#getAccount(networkIdentifier, accountPublicKey);
 
-		return this._api.transaction.fetchAccountTransaction(networkProperties, this.currentAccount, transactionHash);
+		return this._api.transaction.fetchAccountTransaction(networkProperties, account, transactionHash);
 	};
 
 	/**
@@ -794,36 +800,42 @@ export class WalletController {
 	};
 
 	/**
-	 * Sign transaction with the current account private key
+	 * Sign transaction with the wallet account private key
 	 * @param {TransactionBundle} transactionBundle - transaction bundle
+	 * @param {string} [accountPublicKey] - wallet account public key, defaults to the current account
 	 * @returns {Promise<TransactionBundle>} - signed transaction object
 	 */
-	signTransactionBundle = async transactionBundle => {
-		const keystore = this.#accessKeystore(this.currentAccount.accountType);
+	signTransactionBundle = async (transactionBundle, accountPublicKey = this._state.currentAccountPublicKey) => {
+		const account = this.#getAccount(this._state.networkIdentifier, accountPublicKey);
+		const keystore = this.#accessKeystore(account.accountType);
 
-		return keystore.signTransactionBundle(this.networkProperties, transactionBundle, this.currentAccount);
+		return keystore.signTransactionBundle(this.networkProperties, transactionBundle, account);
 	};
 
 	/**
-	 * Sign transaction with the current account private key
+	 * Sign transaction with the wallet account private key
 	 * @param {Transaction} transaction - transaction
+	 * @param {string} [accountPublicKey] - wallet account public key, defaults to the current account
 	 * @returns {Promise<object>} - signed transaction object
 	 */
-	signTransaction = async transaction => {
-		const keystore = this.#accessKeystore(this.currentAccount.accountType);
+	signTransaction = async (transaction, accountPublicKey = this._state.currentAccountPublicKey) => {
+		const account = this.#getAccount(this._state.networkIdentifier, accountPublicKey);
+		const keystore = this.#accessKeystore(account.accountType);
 
-		return keystore.signTransaction(this.networkProperties, transaction, this.currentAccount);
+		return keystore.signTransaction(this.networkProperties, transaction, account);
 	};
 
 	/**
-	 * Add current account signature to partial transaction
+	 * Add wallet account signature to partial transaction
 	 * @param {object} transaction - partial transaction
+	 * @param {string} [accountPublicKey] - wallet account public key, defaults to the current account
 	 * @returns {Promise<object>} - cosigned transaction object
 	 */
-	cosignTransaction = async transaction => {
-		const keystore = this.#accessKeystore(this.currentAccount.accountType);
+	cosignTransaction = async (transaction, accountPublicKey = this._state.currentAccountPublicKey) => {
+		const account = this.#getAccount(this._state.networkIdentifier, accountPublicKey);
+		const keystore = this.#accessKeystore(account.accountType);
 
-		return keystore.cosignTransaction(this.networkProperties, transaction, this.currentAccount);
+		return keystore.cosignTransaction(this.networkProperties, transaction, account);
 	};
 
 	/**
@@ -847,27 +859,31 @@ export class WalletController {
 	};
 
 	/**
-	 * Encrypt message with recipient public key and current account private key
+	 * Encrypt message with recipient public key and wallet account private key
 	 * @param {string} messageText - message text to encrypt
 	 * @param {string} publicKey - second party (sender or recipient) public key
+	 * @param {string} [accountPublicKey] - wallet account public key, defaults to the current account
 	 * @returns {Promise<string>} - encrypted message HEX payload
 	 */
-	encryptMessage = async (messageText, publicKey) => {
-		const keystore = this.#accessKeystore(this.currentAccount.accountType);
+	encryptMessage = async (messageText, publicKey, accountPublicKey = this._state.currentAccountPublicKey) => {
+		const account = this.#getAccount(this._state.networkIdentifier, accountPublicKey);
+		const keystore = this.#accessKeystore(account.accountType);
 
-		return keystore.encryptMessage(messageText, publicKey, this.currentAccount);
+		return keystore.encryptMessage(messageText, publicKey, account);
 	};
 
 	/**
-	 * Decrypt message with sender (or recipient) public key and current account private key
+	 * Decrypt message with sender (or recipient) public key and wallet account private key
 	 * @param {string} encryptedMessage - encrypted message HEX payload
 	 * @param {string} publicKey - second party (sender or recipient) public key
+	 * @param {string} [accountPublicKey] - wallet account public key, defaults to the current account
 	 * @returns {Promise<string>} - decrypted message text
 	 */
-	decryptMessage = async (encryptedMessage, publicKey) => {
-		const keystore = this.#accessKeystore(this.currentAccount.accountType);
+	decryptMessage = async (encryptedMessage, publicKey, accountPublicKey = this._state.currentAccountPublicKey) => {
+		const account = this.#getAccount(this._state.networkIdentifier, accountPublicKey);
+		const keystore = this.#accessKeystore(account.accountType);
 
-		return keystore.decryptMessage(encryptedMessage, publicKey, this.currentAccount);
+		return keystore.decryptMessage(encryptedMessage, publicKey, account);
 	};
 
 	/**
